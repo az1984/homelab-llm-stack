@@ -440,7 +440,10 @@ cmd_load_model() {
   vllm_port="${vllm_port:-8000}"
   local log_file="/opt/ai-tools/logs/vllm-cluster/vllm_${served_name}_node${head_node}_latest.log"
 
-  ssh admin@${node_ip} "sudo docker exec ${container_name} truncate -s 0 ${log_file} 2>/dev/null || true"
+  # Remove the _latest symlink only. Never truncate through it: while it still
+  # points at the previous run, truncate empties that run's log (the June 5 2026
+  # regression that wiped every crash log). mgr LoadModel recreates the link.
+  ssh admin@${node_ip} "sudo docker exec ${container_name} rm -f ${log_file} 2>/dev/null || true"
 
   if [[ "${executor_backend}" == "mp" && "${tp_size}" -gt 1 ]]; then
     local nnodes="${tp_size}"
