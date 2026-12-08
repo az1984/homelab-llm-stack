@@ -48,6 +48,7 @@ declare -A CUSTOM_IMAGES=(
   # Stock upstream vLLM 0.34.0 (arm64 native). Added 2026-11-17 for Qwen3.8-Flash-Next.
   # TODO: mirror to 192.168.2.42:5000 once smoke test passes, then repoint.
   [vllm-official-0.34]="vllm/vllm-openai:v0.34.0"
+  [vllm-eugr-glm52-vis-dsv32]="10.10.10.1:5000/vllm-eugr-glm52-vis-dsv32:2026-12-08_b01"
 )
 
 # Images that require a specific entrypoint (NGC-based images need their setup script)
@@ -366,7 +367,7 @@ declare -A MODELS=(
 # DeepSeek V3.2 (QuantTrio AWQ) — writing-Sunday model. First-launch settings: boring on purpose.
 # Image = GLM-5.2 build for its B12X sparse-MLA backend. GLM-only args deliberately NOT copied.
 [deepseek-v32]="
-DOCKER_IMAGE=vllm-eugr-glm52-vis
+DOCKER_IMAGE=vllm-eugr-glm52-vis-dsv32
 MODEL_DIR=/mnt/network/data/models/huggingface/hf/QuantTrio/DeepSeek-V3.2-AWQ
 SERVED_MODEL_NAME=chat-heavy,chat-heavy-deepseek,deepseek-v3.2-671b
 TENSOR_PARALLEL_SIZE=4
