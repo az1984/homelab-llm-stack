@@ -328,10 +328,12 @@ BuildVLLMArgs() {
   [[ -n "${VLLM_WORKER_PORT_BASE}" ]] && args+=(--worker-port-base "${VLLM_WORKER_PORT_BASE}")
   
   # Split comma-separated model names into separate flags
+  # Served names: ONE flag followed by all names. vLLM's --served-model-name is
+  # nargs='+'; repeating the flag makes argparse keep only the LAST occurrence,
+  # which silently dropped every alias (role,role-family) for every profile until
+  # this fix (2026-11-17). /v1/models lists all of them when passed this way.
   IFS=',' read -ra model_names <<< "${SERVED_MODEL_NAME}"
-  for name in "${model_names[@]}"; do
-    args+=(--served-model-name "${name}")
-  done
+  args+=(--served-model-name "${model_names[@]}")
   
   [[ -n "${MAX_NUM_SEQS}" ]] && args+=(--max-num-seqs "${MAX_NUM_SEQS}")
   [[ -n "${MAX_NUM_BATCHED_TOKENS}" ]] && args+=(--max-num-batched-tokens "${MAX_NUM_BATCHED_TOKENS}")

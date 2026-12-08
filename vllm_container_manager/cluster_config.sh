@@ -208,13 +208,13 @@ declare -A MODELS=(
   [deepseek-v4-flash]="
     DOCKER_IMAGE=vllm-pasta
     MODEL_DIR=/opt/ai-models/hf/deepseek-ai/DeepSeek-V4-Flash
-    SERVED_MODEL_NAME=deepseek-v4-flash-284b-a13b
+    SERVED_MODEL_NAME=chat-heavy,chat-heavy-deepseek,deepseek-v4-flash-284b-a13b
     TENSOR_PARALLEL_SIZE=2
     CLUSTER_EXECUTOR_BACKEND=ray
     MAX_MODEL_LEN=870400
     MAX_NUM_SEQS=3
     MAX_NUM_BATCHED_TOKENS=8192
-    GPU_MEMORY_UTILIZATION=0.86
+    GPU_MEMORY_UTILIZATION=0.84
     ENABLE_PREFIX_CACHING=1
     ENABLE_CHUNKED_PREFILL=1
     KV_CACHE_DTYPE=fp8
@@ -363,42 +363,65 @@ declare -A MODELS=(
   VLLM_EXTRA_ARGS=--decode-context-parallel-size 2 --dcp-kv-cache-interleave-size 1 --attention-backend B12X_MLA_SPARSE --hf-overrides {\"index_topk_pattern\":\"FFFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSSFSSS\"} --limit-mm-per-prompt {\"image\":1,\"video\":0} --mm-processor-cache-gb 0 --mm-encoder-tp-mode weights --async-scheduling 
 "
 
-  # DeepSeek V4 Flash — native FP4+FP8 mixed checkpoint, TP=2
-  # ~158GB weights, ~79GB/node. Quality baseline — test first.
-  # Deploy: ./vllm_cluster_orchestrator.sh --nodes 3,4 start-cluster deepseek-v4-flash
-  #         ./vllm_cluster_orchestrator.sh --nodes 3,4 load-model deepseek-v4-flash
-  [deepseek-v4-flash-dev]="
-    DOCKER_IMAGE=vllm-jasl-ds4
-    MODEL_DIR=/mnt/network/data/models/huggingface/hf/deepseek-ai/DeepSeek-V4-Flash
-    SERVED_MODEL_NAME=deepseek-v4-flash-284b-a13b
-    TENSOR_PARALLEL_SIZE=4
-    CLUSTER_EXECUTOR_BACKEND=ray
-    MAX_MODEL_LEN=655360
-    MAX_NUM_SEQS=2
-    GPU_MEMORY_UTILIZATION=0.50
-    ENABLE_PREFIX_CACHING=1
-    ENABLE_CHUNKED_PREFILL=1
-    KV_CACHE_DTYPE=fp8
-    BLOCK_SIZE=256
-    TOKENIZER_MODE=deepseek_v4
-    HF_HUB_OFFLINE=1
-    TRUST_REMOTE_CODE=1
-    ENABLE_AUTO_TOOL_CHOICE=1
-    TOOL_CALL_PARSER=deepseek_v4
-    REASONING_PARSER=deepseek_v4
-    LOAD_FORMAT=instanttensor
-    VLLM_API_PORT=8010
-    VLLM_MASTER_PORT=29500
-    RAY_MIN_WORKER_PORT=20000
-    RAY_MAX_WORKER_PORT=29000
-    RAY_OBJECT_STORE_GB=1
-    ENFORCE_EAGER=0
-    DTYPE=bfloat16
-    VLLM_EXTRA_ARGS=--disable-custom-all-reduce
-    NCCL_SHM_DISABLE=1
-    SPECULATIVE_METHOD=mtp
-    SPECULATIVE_NUM_TOKENS=1
-  "
+# DeepSeek V3.2 (QuantTrio AWQ) — writing-Sunday model. First-launch settings: boring on purpose.
+# Image = GLM-5.2 build for its B12X sparse-MLA backend. GLM-only args deliberately NOT copied.
+[deepseek-v32]="
+DOCKER_IMAGE=vllm-eugr-glm52-vis
+MODEL_DIR=/mnt/network/data/models/huggingface/hf/QuantTrio/DeepSeek-V3.2-AWQ
+SERVED_MODEL_NAME=chat-heavy,chat-heavy-deepseek,deepseek-v3.2-671b
+TENSOR_PARALLEL_SIZE=4
+MAX_MODEL_LEN=32768
+MAX_NUM_SEQS=1
+GPU_MEMORY_UTILIZATION=0.85
+ENABLE_PREFIX_CACHING=0
+ENABLE_CHUNKED_PREFILL=1
+KV_CACHE_DTYPE=fp8
+LOAD_FORMAT=safetensors
+TRUST_REMOTE_CODE=1
+ENABLE_AUTO_TOOL_CHOICE=0
+REASONING_PARSER=deepseek_v3
+VLLM_PORT=8000
+RAY_OBJECT_STORE_GB=2
+ENFORCE_EAGER=1
+VLLM_EXTRA_ARGS=--attention-backend B12X_MLA_SPARSE
+"
+
+# DeepSeek V4 Flash — native FP4+FP8 mixed checkpoint, TP=2
+# ~158GB weights, ~79GB/node. Quality baseline — test first.
+# Deploy: ./vllm_cluster_orchestrator.sh --nodes 3,4 start-cluster deepseek-v4-flash
+#         ./vllm_cluster_orchestrator.sh --nodes 3,4 load-model deepseek-v4-flash
+[deepseek-v4-flash-dev]="
+DOCKER_IMAGE=vllm-jasl-ds4
+MODEL_DIR=/mnt/network/data/models/huggingface/hf/deepseek-ai/DeepSeek-V4-Flash
+SERVED_MODEL_NAME=deepseek-v4-flash-284b-a13b
+TENSOR_PARALLEL_SIZE=4
+CLUSTER_EXECUTOR_BACKEND=ray
+MAX_MODEL_LEN=655360
+MAX_NUM_SEQS=2
+GPU_MEMORY_UTILIZATION=0.50
+ENABLE_PREFIX_CACHING=1
+ENABLE_CHUNKED_PREFILL=1
+KV_CACHE_DTYPE=fp8
+BLOCK_SIZE=256
+TOKENIZER_MODE=deepseek_v4
+HF_HUB_OFFLINE=1
+TRUST_REMOTE_CODE=1
+ENABLE_AUTO_TOOL_CHOICE=1
+TOOL_CALL_PARSER=deepseek_v4
+REASONING_PARSER=deepseek_v4
+LOAD_FORMAT=instanttensor
+VLLM_API_PORT=8010
+VLLM_MASTER_PORT=29500
+RAY_MIN_WORKER_PORT=20000
+RAY_MAX_WORKER_PORT=29000
+RAY_OBJECT_STORE_GB=1
+ENFORCE_EAGER=0
+DTYPE=bfloat16
+VLLM_EXTRA_ARGS=--disable-custom-all-reduce
+NCCL_SHM_DISABLE=1
+SPECULATIVE_METHOD=mtp
+SPECULATIVE_NUM_TOKENS=1
+"
 
 # DeepSeek V4 Flash — native FP8, TP=2, mp executor, vllm-pasta image
   # Uses eugr PR #219 image (vllm-node-dsv4/vllm-pasta) built from jasl/vllm
@@ -912,16 +935,36 @@ declare -A MODELS=(
   # Port 8012 / master 29503 so it can coexist with DSv4 (8011) on the other pair.
   # Deploy: ./vllm_cluster_orchestrator.sh --nodes 3,4 start-cluster qwen38-flash-next
   #         ./vllm_cluster_orchestrator.sh --nodes 3,4 load-model qwen38-flash-next
+  # 2026-11-17 first boot: BOTH nodes went unresponsive (ping OK, SSH dead)
+  #   during the memory-profiling pass after weights loaded. vLLM puts the
+  #   PLE n-gram table in PINNED HOST memory (weight_device=cpu, pinned=True)
+  #   — outside GPU_MEMORY_UTILIZATION's budget, but on GB10 host == GPU
+  #   memory. 0.80 (~97 GiB) + pinned PLE (up to ~48 GiB) + OS > 121 GiB.
+  #   Second boot confirmed ~45 GB pinned PLE per node (table is replicated,
+  #   not split across TP). Fix: --engram-config disk_offload — vLLM docs
+  #   recommend it on DGX Spark; PLE rows are preadv'd from the local NVMe
+  #   safetensors each step instead of living in memory. Costs some decode
+  #   speed (tonyd2wild: ~36 vs ~54 tok/s median on 2 nodes, table on disk
+  #   vs in memory). With the table off-heap, util back up to 0.70.
+  #   FlashInfer autotune was disabled for first boot (known cold-JIT startup
+  #   hang on GB10); re-enabled 2026-11-18 once the JIT cache was warm.
+  #   If a boot ever hangs after the encoder-cache line with idle CPUs, put
+  #   --no-enable-flashinfer-autotune back in VLLM_EXTRA_ARGS.
+  # 2026-11-18 capacity: one ~369k stream used 6.0% of KV (~6.1M-token pool at
+  #   util 0.70, FP8 KV, PLE on disk). MAX_NUM_SEQS 3 -> 6 to match DSv4 across
+  #   both pairs. Zoo Code compacts at 66% of the window, so streams top out
+  #   ~575k: 6 x 575k ~ 3.4M ~ 56% of pool. Raise util only if KV fills.
   [qwen38-flash-next]="
     DOCKER_IMAGE=vllm-official-0.34
     MODEL_DIR=/opt/ai-models/hf/nvidia/Qwen3.8-Flash-Next-NVFP4
-    SERVED_MODEL_NAME=qwen3.8-flash-next
+    SERVED_MODEL_NAME=chat-heavy,chat-heavy-qwen,qwen3.8-flash-next
     TENSOR_PARALLEL_SIZE=2
     CLUSTER_EXECUTOR_BACKEND=mp
+    RAY_OBJECT_STORE_GB=1
     MAX_MODEL_LEN=870400
-    MAX_NUM_SEQS=3
+    MAX_NUM_SEQS=6
     MAX_NUM_BATCHED_TOKENS=8192
-    GPU_MEMORY_UTILIZATION=0.80
+    GPU_MEMORY_UTILIZATION=0.70
     ENABLE_PREFIX_CACHING=1
     ENABLE_CHUNKED_PREFILL=1
     KV_CACHE_DTYPE=fp8
@@ -943,7 +986,7 @@ declare -A MODELS=(
     NCCL_NVLS_ENABLE=0
     NCCL_SHM_DISABLE=1
     COMPILATION_CONFIG={\"mode\":0,\"cudagraph_mode\":\"FULL_DECODE_ONLY\"}
-    VLLM_EXTRA_ARGS=--disable-custom-all-reduce --hf-overrides {\"text_config\":{\"rope_parameters\":{\"rope_type\":\"yarn\",\"factor\":3.3203125,\"original_max_position_embeddings\":262144,\"rope_theta\":10000000,\"partial_rotary_factor\":0.25,\"mrope_interleaved\":true,\"mrope_section\":[11,11,10]}}}
+    VLLM_EXTRA_ARGS=--disable-custom-all-reduce --engram-config {\"disk_offload\":true} --hf-overrides {\"text_config\":{\"rope_parameters\":{\"rope_type\":\"yarn\",\"factor\":3.3203125,\"original_max_position_embeddings\":262144,\"rope_theta\":10000000,\"partial_rotary_factor\":0.25,\"mrope_interleaved\":true,\"mrope_section\":[11,11,10]}}}
   "
 )
 

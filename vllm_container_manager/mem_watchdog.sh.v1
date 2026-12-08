@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# mem_watchdog.sh — node-local OOM guard for GB10 (unified memory) nodes.
+#
+# Why node-local: when a Spark runs out of unified memory, userspace starves
+# and SSH dies (ping still answers), so a watchdog on another host can't act.
+# This loop reads /proc/meminfo with bash builtins (no forks per tick) and
+# docker-kills matching containers if MemAvailable falls below a floor.
+#
+# Usage:  mem_watchdog.sh [NAME_PATTERN] [MIN_GIB] [INTERVAL_S]
+#   e.g.  nohup ~/mem_watchdog.sh vllm--qwen38-flash-next-- 8 1 >/dev/null 2>&1 &
+# Log:    /tmp/mem_watchdog.log (override with WATCHDOG_LOG)
+# Stop:   pkill -f mem_watchdog.sh
+# Exits 2 after tripping (one-shot); re-run it before the next load attempt.
+set -u
+
+PATTERN="${1:-vllm--}"
+MIN_GIB="${2:-8}"
+INTERVAL="${3:-1}"
+LOG="${WATCHDOG_LOG:-/tmp/mem_watchdog.log}"
+HEARTBEAT_S=30
+
+min_kb=$(( MIN_GIB * 1024 * 1024 ))
+
+if docker ps >/dev/null 2>&1; then
+  DOCKER=(docker)
+elif sudo -n docker ps >/dev/null 2>&1; then
+  DOCKER=(sudo -n docker)
+else
+  echo "mem_watchdog: docker not usable (need docker group or passwordless sudo)" >&2
+  exit 1
+fi
+
+log() { printf '%(%F %T)T %s\n' -1 "$*" >>"$LOG"; }
+
+read_avail_kb() {
+  local k v _
+  while read -r k v _; do
+    if [[ $k == MemAvailable: ]]; then printf '%s' "$v"; return 0; fi
+  done </proc/meminfo
+  return 1
+}
+
+log "start host=$(hostname) pattern=${PATTERN} floor=${MIN_GIB}GiB interval=${INTERVAL}s"
+
+low_kb=$(read_avail_kb) || { log "cannot read MemAvailable"; exit 1; }
+elapsed=0
+
+while :; do
+  avail_kb=$(read_avail_kb) || { log "cannot read MemAvailable"; exit 1; }
+  (( avail_kb < low_kb )) && low_kb=$avail_kb
+
+  if (( avail_kb < min_kb )); then
+    log "TRIP avail=$(( avail_kb / 1024 ))MiB < ${MIN_GIB}GiB — killing containers matching '${PATTERN}'"
+    mapfile -t ids < <("${DOCKER[@]}" ps -q --filter "name=${PATTERN}")
+    if (( ${#ids[@]} )); then
+      "${DOCKER[@]}" kill "${ids[@]}" >>"$LOG" 2>&1
+    fi
+    log "killed ${#ids[@]} container(s); lowest avail seen $(( low_kb / 1024 ))MiB; exiting"
+    exit 2
+  fi
+
+  if (( elapsed % HEARTBEAT_S == 0 )); then
+    log "ok avail=$(( avail_kb / 1024 ))MiB low=$(( low_kb / 1024 ))MiB"
+  fi
+
+  sleep "$INTERVAL"
+  elapsed=$(( elapsed + INTERVAL ))
+done
