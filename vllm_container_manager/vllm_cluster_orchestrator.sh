@@ -59,6 +59,25 @@ Log() { echo "[orchestrator] $*"; }
 Die() { echo "[orchestrator] ERROR: $*" >&2; exit 1; }
 
 # ==============================================================================
+# Error reporting — no more silent exits
+# ==============================================================================
+# set -e kills the script on any unguarded non-zero exit without printing
+# anything. This ERR trap names the line, function and command first.
+# set -E makes the trap reach inside functions (where nearly all the work
+# happens). The trap only prints in the main shell: inside $(...) and
+# background subshells errexit does not apply, so a "failure" there (e.g. an
+# optional-key lookup that finds nothing) is normal and stays quiet.
+# ERR obeys the same exemptions as set -e (if/while conditions, && / || lists),
+# so it only fires where the script was going to die anyway.
+_on_err() {
+  local rc=$1 line=$2 cmd=$3
+  (( BASH_SUBSHELL > 0 )) && return 0
+  echo "[orchestrator] ERROR: aborted (exit ${rc}) at line ${line}${FUNCNAME[1]:+ in ${FUNCNAME[1]}()}: ${cmd}" >&2
+}
+set -E
+trap '_on_err $? $LINENO "$BASH_COMMAND"' ERR
+
+# ==============================================================================
 # Node filter
 # ==============================================================================
 ACTIVE_NODES=()
@@ -161,7 +180,7 @@ ensure_container() {
   if [[ "$profile" != "unknown" ]]; then
     local model_config="${MODELS[$profile]:-}"
     if [[ -n "${model_config}" ]]; then
-      served_name=$(echo "$model_config" | grep "SERVED_MODEL_NAME=" | cut -d'=' -f2 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+      served_name=$(extract_profile_field "$profile" "SERVED_MODEL_NAME" "unknown")
       p_env_args=$(profile_env_args "${model_config}")
     fi
   fi
@@ -254,6 +273,46 @@ get_profile_image() {
 }
 
 # ==============================================================================
+# validate_profile — preflight before anything is stopped or started
+# ==============================================================================
+# Fails loudly with a plain-English reason instead of dying mid-run.
+# Args: profile head_node_num
+validate_profile() {
+  local profile="$1"
+  local head_node="$2"
+  local model_config="${MODELS[$profile]:-}"
+  [[ -n "${model_config}" ]] || Die "Unknown profile '${profile}'"
+
+  local service_type served_name tp_size image_name model_dir
+  service_type=$(extract_profile_field "$profile" "SERVICE_TYPE" "vllm")
+  served_name=$(extract_profile_field "$profile" "SERVED_MODEL_NAME")
+  tp_size=$(extract_profile_field "$profile" "TENSOR_PARALLEL_SIZE")
+  image_name=$(get_profile_image "$profile")
+  model_dir=$(extract_profile_field "$profile" "MODEL_DIR")
+
+  [[ -n "$served_name" ]] || Die "Profile '${profile}': SERVED_MODEL_NAME is missing"
+  [[ -n "$tp_size" ]]     || Die "Profile '${profile}': TENSOR_PARALLEL_SIZE is missing"
+  [[ "$tp_size" =~ ^[0-9]+$ ]] || Die "Profile '${profile}': TENSOR_PARALLEL_SIZE='${tp_size}' is not a number"
+
+  # Image: a CUSTOM_IMAGES key, or a raw image path (contains / or :)
+  if [[ -z "${CUSTOM_IMAGES[$image_name]:-}" && "$image_name" != */* && "$image_name" != *:* ]]; then
+    Die "Profile '${profile}': DOCKER_IMAGE='${image_name}' is not in CUSTOM_IMAGES and is not an image path"
+  fi
+
+  if [[ "$service_type" == "vllm" ]]; then
+    [[ -n "$model_dir" ]] || Die "Profile '${profile}': MODEL_DIR is missing"
+    local head_ip head_name
+    head_ip=$(get_node_info "$head_node" lan_ip)
+    head_name=$(get_node_info "$head_node" name)
+    if ! ssh admin@${head_ip} "test -f '${model_dir}/config.json'"; then
+      Die "Profile '${profile}': MODEL_DIR has no config.json on ${head_name} (${head_ip}): ${model_dir}"
+    fi
+  fi
+
+  Log "Preflight OK: ${profile} (TP=${tp_size}, image=${image_name}${model_dir:+, model=${model_dir}})"
+}
+
+# ==============================================================================
 # cmd_start_cluster
 # ==============================================================================
 cmd_start_cluster() {
@@ -276,8 +335,11 @@ cmd_start_cluster() {
   [[ -n "$profile" ]] && profile=$(resolve_favorite "$profile")
 
   if [[ -n "$profile" ]]; then
-    local model_config="${MODELS[$profile]:-}"
-    [[ -z "${model_config}" ]] && Die "Unknown profile '${profile}'"
+    # Validate BEFORE the clean-state stop below, so a broken profile never
+    # takes down whatever is currently serving.
+    local preflight_head=1
+    [[ ${#ACTIVE_NODES[@]} -gt 0 ]] && preflight_head="${ACTIVE_NODES[0]}"
+    validate_profile "$profile" "$preflight_head"
   fi
 
   if [[ -z "$num_nodes" ]]; then
@@ -347,13 +409,18 @@ cmd_load_model() {
 
   local model_config="${MODELS[$profile]:-}"
   [[ -n "${model_config}" ]] || Die "Unknown profile '${profile}'"
+  validate_profile "$profile" "$head_node"
 
+  # Field lookups go through extract_profile_field: it runs inside $(...), so a
+  # missing optional key returns the default instead of killing the script.
+  # (The old inline `echo | grep | cut` pipelines died silently under
+  # set -euo pipefail whenever a key was absent — e.g. CLUSTER_EXECUTOR_BACKEND.)
   local ray_store_gb
-  ray_store_gb=$(echo "$model_config" | grep RAY_OBJECT_STORE_GB | cut -d'=' -f2 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  ray_store_gb=$(extract_profile_field "$profile" "RAY_OBJECT_STORE_GB")
   local tp_size
-  tp_size=$(echo "$model_config" | grep TENSOR_PARALLEL_SIZE | cut -d'=' -f2 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  tp_size=$(extract_profile_field "$profile" "TENSOR_PARALLEL_SIZE")
   local executor_backend
-  executor_backend=$(echo "$model_config" | grep CLUSTER_EXECUTOR_BACKEND | cut -d'=' -f2 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  executor_backend=$(extract_profile_field "$profile" "CLUSTER_EXECUTOR_BACKEND")
 
   if [[ ${#ACTIVE_NODES[@]} -gt 0 && ${#ACTIVE_NODES[@]} -lt $tp_size ]]; then
     Die "Model requires ${tp_size} nodes, but only ${#ACTIVE_NODES[@]} active: ${ACTIVE_NODES[*]}"
@@ -434,10 +501,10 @@ cmd_load_model() {
   env_args="${env_args} $(profile_env_args "${model_config}")"
 
   local served_name
-  served_name=$(echo "$model_config" | grep SERVED_MODEL_NAME | cut -d'=' -f2 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  served_name=$(extract_profile_field "$profile" "SERVED_MODEL_NAME")
   local vllm_port
-  vllm_port=$(echo "$model_config" | grep -E "VLLM_API_PORT|VLLM_PORT" | head -1 | cut -d'=' -f2 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-  vllm_port="${vllm_port:-8000}"
+  vllm_port=$(extract_profile_field "$profile" "VLLM_API_PORT")
+  [[ -n "$vllm_port" ]] || vllm_port=$(extract_profile_field "$profile" "VLLM_PORT" "8000")
   local log_file="/opt/ai-tools/logs/vllm-cluster/vllm_${served_name}_node${head_node}_latest.log"
 
   # Remove the _latest symlink only. Never truncate through it: while it still
